@@ -134,6 +134,93 @@ def test_output_failure_is_reported_as_exit_2(
     assert "warning:" not in captured.err
 
 
+FORK_SCENARIO = (
+    '{"repository": "some/repo", "defaultBranch": "master", "forkOrg": "forked",'
+    ' "tokenOwner": "me", "forks": [{"fullName": "forked/repo", "defaultBranch": "main"}]}'
+)
+
+
+def test_fork_mode_json_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(FORK_SCENARIO)
+
+    assert main(["fork-mode", str(scenario), "--json"]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert set(result) == {"path", "scenario", "result", "warnings"}
+    assert result["result"]["action"] == "use"
+    assert result["result"]["alignDefaultBranch"] is True
+
+
+def test_fork_mode_text_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(FORK_SCENARIO)
+
+    assert main(["fork-mode", str(scenario)]) == 0
+
+    out = capsys.readouterr().out
+    assert "Fork name: some-_-repo" in out
+    assert "Action: use existing fork forked/repo" in out
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--json"]])
+def test_fork_mode_stop_exit_1_prints_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], extra_args: list[str]
+):
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(
+        '{"repository": "some/repo", "defaultBranch": "master", "tokenOwner": "me",'
+        ' "forks": [], "forkCreation": false}'
+    )
+
+    assert main(["fork-mode", str(scenario), *extra_args]) == 1
+
+    captured = capsys.readouterr()
+    assert "REPOSITORY_FORK_MISSING" in captured.out
+    assert captured.err == ""
+
+
+def test_fork_mode_invalid_scenario_exit_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text('{"defaultBranch": "master", "tokenOwner": "me"}')
+
+    assert main(["fork-mode", str(scenario)]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error:")
+
+
+def test_fork_mode_warnings_go_to_stderr_in_text_mode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(FORK_SCENARIO[:-1] + ', "extra": 1}')
+
+    assert main(["fork-mode", str(scenario)]) == 0
+
+    captured = capsys.readouterr()
+    assert "Action: use existing fork" in captured.out
+    assert "warning: " in captured.err
+    assert "warning:" not in captured.out
+
+
+def test_fork_mode_text_output_failure_is_reported_as_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    # The JSON escape yields a lone surrogate, which stdout cannot encode in text mode.
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(
+        '{"repository": "some/\\ud800", "defaultBranch": "master", "tokenOwner": "me"}'
+    )
+
+    assert main(["fork-mode", str(scenario)]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error:")
+
+
 def test_version_flag(capsys: pytest.CaptureFixture[str]):
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
@@ -152,3 +239,4 @@ def test_python_dash_m_entrypoint():
 
     assert result.returncode == 0
     assert "config" in result.stdout
+    assert "fork-mode" in result.stdout
