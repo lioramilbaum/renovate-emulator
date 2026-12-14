@@ -2,7 +2,7 @@
 
 `renovate-emulator` is a command-line tool that shows locally what the [Renovate](https://docs.renovatebot.com/) dependency-update bot would do for a repository. It is read-only: it does not run the bot, does not contact any hosting platform, and needs no credentials.
 
-> Status: MVP in progress, see #1. So far it can locate and parse a repository's Renovate config, resolve the options it models (presets, `ignoreDeps`, `ignorePaths`, `packageRules`), and emulate Renovate's fork mode from a scenario file.
+> Status: MVP in progress, see #1. So far it can locate and parse a repository's Renovate config, resolve the options it models (presets, `ignoreDeps`, `ignorePaths`, `packageRules`), and emulate Renovate's fork mode from a scenario file. See [Architecture](#architecture) for what is built and what is planned.
 
 ## Install
 
@@ -264,6 +264,72 @@ Exit codes:
 - `defaultBranchSha` is not modelled.
 - The rule about maintainer edits on PRs is not modelled.
 - Matches Renovate 37.224.0 and later.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    repo[/"Repository directory (PATH)"/]
+    discover["Config discovery<br/>config.py"]
+
+    subgraph resolution["Config resolution"]
+        resolve["repo_config.py"]
+        presets["presets.py"]
+        matching["matching.py"]
+        version["renovate_version.py"]
+        globalopts["global_options.py"]
+    end
+
+    extract["Extract: pip_requirements manager<br/>planned, #4"]:::planned
+    lookup["Datasource lookup: PyPI<br/>planned, #5"]:::planned
+    updates["Update calculation<br/>planned, #6"]:::planned
+    report["Report<br/>planned, #7"]:::planned
+
+    subgraph forkflow["Fork mode (separate flow)"]
+        scenario[/"Scenario file (SCENARIO)"/]
+        fork["fork_mode.py"]
+    end
+
+    repo --> discover
+    discover -- "LoadedConfig" --> resolve
+    resolve --> presets & matching & version & globalopts
+    resolve -. "RepoConfig" .-> extract
+    extract -. "Dependency list" .-> lookup
+    lookup -. "Releases" .-> updates
+    resolve -. "RepoConfig" .-> updates
+    updates -. "ProposedUpdate list" .-> report
+    scenario --> fork
+
+    c_config(["config"]) ==> discover
+    c_resolved(["config --resolved"]) ==> resolve
+    c_extract(["extract (planned)"]):::planned ==> extract
+    c_dryrun(["dry-run (planned)"]):::planned ==> report
+    c_fork(["fork-mode"]) ==> fork
+
+    classDef planned stroke-dasharray: 5 5
+
+    click extract href "https://github.com/lioramilbaum/renovate-emulator/issues/4" _blank
+    click lookup href "https://github.com/lioramilbaum/renovate-emulator/issues/5" _blank
+    click updates href "https://github.com/lioramilbaum/renovate-emulator/issues/6" _blank
+    click report href "https://github.com/lioramilbaum/renovate-emulator/issues/7" _blank
+```
+
+A thick arrow shows where a command stops: it runs every stage down to that box and prints its result. Labelled arrows show the data passed between stages; unlabelled arrows inside Config resolution mean "uses". Boxes with a dashed border and dotted arrows are planned, and each planned box names its issue; the rest are built. Module files are in `src/renovate_emulator/`.
+
+| Box | Module | Role |
+| --- | ------ | ---- |
+| Commands | `cli.py` | parses arguments, runs the stages, prints text or JSON |
+| Config discovery | `config.py` | `load_config` finds the first config file and returns `LoadedConfig` (path, raw config, warnings) |
+| Config resolution | `repo_config.py` | `resolve_config` checks types, expands presets, merges options and returns `RepoConfig` and warnings |
+| (resolution) | `presets.py` | built-in presets by Renovate version |
+| (resolution) | `matching.py` | `match*` and `ignorePaths` matching |
+| (resolution) | `renovate_version.py` | `RenovateVersion`, the supported range and the default |
+| (resolution) | `global_options.py` | global-only option names |
+| Fork mode | `fork_mode.py` | `load_scenario` (reuses `config.parse_config_text`) and `emulate_fork_mode` returning `ForkModeResult` |
+| Extract ([planned, #4](https://github.com/lioramilbaum/renovate-emulator/issues/4)) | - | returns `Dependency` entries with skip reasons |
+| Datasource lookup ([planned, #5](https://github.com/lioramilbaum/renovate-emulator/issues/5)) | - | `PypiDatasource.get_releases` returns `Release` entries |
+| Update calculation ([planned, #6](https://github.com/lioramilbaum/renovate-emulator/issues/6)) | - | returns `ProposedUpdate` entries |
+| Report ([planned, #7](https://github.com/lioramilbaum/renovate-emulator/issues/7)) | - | `dry-run` text and JSON output |
 
 ## Development
 
