@@ -134,6 +134,102 @@ def test_output_failure_is_reported_as_exit_2(
     assert "warning:" not in captured.err
 
 
+def test_config_resolved_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    (tmp_path / "renovate.json").write_text('{"extends": ["config:recommended"]}')
+
+    assert main(["config", str(tmp_path), "--resolved", "--json"]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert set(result) == {"path", "renovateVersion", "config", "resolved", "warnings"}
+    assert result["path"] == "renovate.json"
+    assert result["renovateVersion"] == "45.35.2"
+    assert result["config"] == {"extends": ["config:recommended"]}
+    assert "**/tests/**" in result["resolved"]["ignorePaths"]
+    assert any("config:recommended is only partly emulated" in w for w in result["warnings"])
+
+
+def test_config_resolved_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    (tmp_path / "renovate.json").write_text('{"automerge": true}')
+
+    assert main(["config", str(tmp_path), "--resolved"]) == 0
+
+    captured = capsys.readouterr()
+    assert "Config file: renovate.json" in captured.out
+    assert "Renovate version: 45.35.2" in captured.out
+    assert '"ignorePaths": [' in captured.out
+    assert "warning: " in captured.err
+    assert 'Option "automerge" is not emulated' in captured.err
+    assert "warning:" not in captured.out
+
+
+def test_config_resolved_invalid_type_exit_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    (tmp_path / "renovate.json").write_text('{"ignoreDeps": "foo"}')
+
+    assert main(["config", str(tmp_path), "--resolved"]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error:")
+    assert "ignoreDeps must be a list" in captured.err
+
+
+@pytest.mark.parametrize("version", ["34.0.0", "abc"])
+def test_config_resolved_bad_version_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
+):
+    (tmp_path / "renovate.json").write_text("{}")
+
+    assert main(["config", str(tmp_path), "--resolved", "--renovate-version", version]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error:")
+
+
+def test_config_resolved_non_string_unsupported_selector_exit_0(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    (tmp_path / "renovate.json").write_text(
+        '{"packageRules": [{"matchIsBreaking": true, "enabled": false}]}'
+    )
+
+    assert main(["config", str(tmp_path), "--resolved", "--json"]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["resolved"]["packageRules"] == []
+    assert any("packageRules[0] uses matchIsBreaking" in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--json"]])
+def test_config_renovate_version_without_resolved_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], extra_args: list[str]
+):
+    (tmp_path / "renovate.json").write_text("{}")
+
+    assert main(["config", str(tmp_path), "--renovate-version", "45.0.0", *extra_args]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "error: --renovate-version requires --resolved\n"
+
+
+def test_config_resolved_version_changes_presets(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    (tmp_path / "renovate.json").write_text('{"extends": ["config:recommended"]}')
+
+    assert (
+        main(["config", str(tmp_path), "--resolved", "--json", "--renovate-version", "35.0.0"]) == 0
+    )
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["resolved"]["ignorePaths"] == [
+        "**/node_modules/**",
+        "**/bower_components/**",
+    ]
+    assert any('"config:recommended" is not emulated' in w for w in result["warnings"])
+
+
 FORK_SCENARIO = (
     '{"repository": "some/repo", "defaultBranch": "master", "forkOrg": "forked",'
     ' "tokenOwner": "me", "forks": [{"fullName": "forked/repo", "defaultBranch": "main"}]}'

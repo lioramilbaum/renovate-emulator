@@ -16,6 +16,8 @@ from renovate_emulator.fork_mode import (
     load_scenario,
     scenario_to_json,
 )
+from renovate_emulator.renovate_version import DEFAULT_RENOVATE_VERSION, RenovateVersion
+from renovate_emulator.repo_config import resolve_config
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,6 +33,17 @@ def build_parser() -> argparse.ArgumentParser:
         "path", nargs="?", default=".", metavar="PATH", help="repository directory (default: .)"
     )
     config.add_argument("--json", action="store_true", help="print the result as JSON")
+    config.add_argument(
+        "--resolved",
+        action="store_true",
+        help="show the resolved config: presets expanded, options checked and modelled",
+    )
+    config.add_argument(
+        "--renovate-version",
+        metavar="VERSION",
+        default=None,
+        help=f"Renovate version for --resolved (default: {DEFAULT_RENOVATE_VERSION})",
+    )
 
     fork_mode = subparsers.add_parser(
         "fork-mode", help="show what Renovate's fork mode would do (GitHub, offline)"
@@ -50,6 +63,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run_config(args: argparse.Namespace) -> int:
+    if args.renovate_version is not None and not args.resolved:
+        print("error: --renovate-version requires --resolved", file=sys.stderr)
+        return 2
     try:
         loaded = load_config(Path(args.path))
     except ConfigError as exc:
@@ -59,15 +75,48 @@ def _run_config(args: argparse.Namespace) -> int:
         print(f"No Renovate config found in {args.path}", file=sys.stderr)
         return 1
 
+    warnings = list(loaded.warnings)
+    resolved = None
+    if args.resolved:
+        try:
+            repo_config, resolve_warnings = resolve_config(
+                loaded.config,
+                RenovateVersion.parse(args.renovate_version)
+                if args.renovate_version is not None
+                else DEFAULT_RENOVATE_VERSION,
+            )
+        except ConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        resolved = repo_config
+        warnings.extend(resolve_warnings)
+
     # Serialise everything before printing, so a failure cannot leave partial output on stdout.
     try:
-        if args.json:
+        if resolved is not None and args.json:
+            result = {
+                "path": loaded.path,
+                "renovateVersion": str(resolved.renovate_version),
+                "config": loaded.config,
+                "resolved": resolved.to_json(),
+                "warnings": warnings,
+            }
+            stdout = json.dumps(result, indent=2, sort_keys=True, allow_nan=False)
+        elif args.json:
             result = {
                 "path": loaded.path,
                 "config": loaded.config,
-                "warnings": list(loaded.warnings),
+                "warnings": warnings,
             }
             stdout = json.dumps(result, indent=2, sort_keys=True, allow_nan=False)
+        elif resolved is not None:
+            resolved_json = json.dumps(
+                resolved.to_json(), indent=2, sort_keys=True, allow_nan=False
+            )
+            stdout = (
+                f"Config file: {loaded.path}\n"
+                f"Renovate version: {resolved.renovate_version}\n{resolved_json}"
+            )
         else:
             config_json = json.dumps(loaded.config, indent=2, sort_keys=True, allow_nan=False)
             stdout = f"Config file: {loaded.path}\n{config_json}"
@@ -77,7 +126,7 @@ def _run_config(args: argparse.Namespace) -> int:
 
     print(stdout)
     if not args.json:
-        for warning in loaded.warnings:
+        for warning in warnings:
             print(f"warning: {warning}", file=sys.stderr)
     return 0
 
