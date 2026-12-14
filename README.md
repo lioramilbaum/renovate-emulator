@@ -2,7 +2,7 @@
 
 `renovate-emulator` is a command-line tool that shows locally what the [Renovate](https://docs.renovatebot.com/) dependency-update bot would do for a repository. It is read-only: it does not run the bot, does not contact any hosting platform, and needs no credentials.
 
-> Status: MVP in progress, see #1. So far it can locate and parse a repository's Renovate config, and emulate Renovate's fork mode from a scenario file.
+> Status: MVP in progress, see #1. So far it can locate and parse a repository's Renovate config, resolve the options it models (presets, `ignoreDeps`, `ignorePaths`, `packageRules`), and emulate Renovate's fork mode from a scenario file.
 
 ## Install
 
@@ -27,13 +27,17 @@ Requires Python 3.13 or newer.
 ### config
 
 ```sh
-renovate-emulator config [PATH] [--json]
+renovate-emulator config [PATH] [--json] [--resolved] [--renovate-version VERSION]
 ```
 
 Shows the Renovate config that applies to the repository at `PATH` (default: the current directory).
 
 - Text output prints `Config file: <path>` followed by the effective config as JSON. Warnings go to stderr.
 - `--json` prints one JSON object with the keys `path`, `config` and `warnings`.
+- `--resolved` shows the config after presets are expanded and the options are checked, as described in [Resolved config](#resolved-config).
+- `--renovate-version VERSION` sets the Renovate version that presets and matching are resolved for. It requires `--resolved`: without it, the command exits with code 2. The default is the latest version checked, `45.35.2`.
+
+With `--resolved`, text output prints `Config file: <path>`, `Renovate version: <version>` and the resolved config as JSON. `--json` prints the keys `path`, `renovateVersion`, `config` (the raw config), `resolved` and `warnings`. Without `--resolved`, the output is unchanged.
 
 Exit codes:
 
@@ -41,7 +45,7 @@ Exit codes:
 | ---- | ------- |
 | 0 | A config was found and parsed. |
 | 1 | No Renovate config was found. |
-| 2 | Invalid input: the path is not a directory, or the config cannot be parsed (including `NaN`/`Infinity` and out-of-range numbers such as `1e400`, integers with more than 4300 digits, and excessive nesting) or is not a JSON object. |
+| 2 | Invalid input: the path is not a directory, or the config cannot be parsed (including `NaN`/`Infinity` and out-of-range numbers such as `1e400`, integers with more than 4300 digits, and excessive nesting) or is not a JSON object. With `--resolved`, also an option with the wrong type (such as `"ignoreDeps": "foo"`), or a `--renovate-version` that is not `X`, `X.Y` or `X.Y.Z`, or older than `35.0.0`. |
 
 #### Config file search order
 
@@ -67,6 +71,72 @@ Files ending in `.json5` or `.jsonc` are parsed as JSON5, which allows comments 
 #### Known difference from Renovate
 
 Renovate silently accepts comments in `.json` files. This tool accepts them too, but prints a warning, because Renovate deprecates this behaviour.
+
+#### Resolved config
+
+`config --resolved` turns the raw config into the options that the emulator models. Its `resolved` object has these keys:
+
+| Key | Default | Notes |
+| --- | ------- | ----- |
+| `renovateVersion` | `45.35.2` | From `--renovate-version`. |
+| `enabled` | `true` | From the top-level `enabled`. |
+| `presets` | `[]` | The presets that were expanded, in order. |
+| `ignoreDeps` | `[]` | Dependency names that are ignored. |
+| `ignorePaths` | `["**/node_modules/**", "**/bower_components/**"]` | Paths that are ignored. |
+| `separateMajorMinor` | `true` | Always `true`. Renovate's default. A value set in the config is reported as not emulated. |
+| `packageRules` | `[]` | Each rule has `source` (such as `packageRules[2]`) and only the keys it sets. |
+
+Supported options:
+
+- `enabled` (boolean), `ignoreDeps` and `ignorePaths` (lists of strings), and `extends` (a string or a list of strings).
+- `packageRules`, where each rule must have at least one `match*` or `exclude*` option. The matchers `matchPackageNames`, `matchManagers` and `matchUpdateTypes` are modelled, and the actions `enabled` and `groupName`.
+- `$schema` and `description` are ignored silently. A global-only option (one that Renovate allows only in its global configuration, such as `token`) gets Renovate's own global-only warning. Any other top-level option is reported as not emulated and ignored.
+
+Merge rules:
+
+- Presets are expanded in `extends` order, depth first. A preset that appears more than once is applied once.
+- The file's own options are applied on top of the presets.
+- `ignoreDeps` and `packageRules` are concatenated, with the preset values first. Other options are replaced by the file's value.
+- `ignoreDeps` matches a dependency name exactly.
+- `ignorePaths` matches a path if the entry is a substring of the path, or if the entry is a glob that matches the path. Matching is case-sensitive, and dot files are matched.
+- A rule applies when all of its matchers match. Rules are applied in order. A later `enabled` or `groupName` overrides an earlier one. A rule that matches on `matchUpdateTypes` never matches when no update type is given.
+- A rule that uses an unsupported `match*` or `exclude*` option is skipped with a warning. Its other options are not applied.
+- Unsupported action options inside a rule, such as `automerge`, are reported and ignored, and the rest of the rule still applies.
+
+Matching depends on the Renovate version:
+
+- From `38.0.0`, `matchPackageNames`, `matchManagers` and `matchUpdateTypes` accept exact names (case-insensitive), globs, `/regex/` and `/regex/i` patterns, and `!` negation. A list that has only `!` patterns matches what is not excluded. An empty list matches nothing.
+- Before `38.0.0`, they are exact, case-sensitive lists.
+
+Type checks run only with `--resolved`. A wrong type in the file is an error (exit 2), not a warning.
+
+Presets (only the ones in this table are emulated):
+
+| Preset | Renovate versions | What is emulated |
+| ------ | ----------------- | ---------------- |
+| `:ignoreModulesAndTests` | `35.0.0` to `44.253.2` | 8 `ignorePaths`: `**/node_modules/**`, `**/bower_components/**`, `**/vendor/**`, `**/examples/**`, `**/__tests__/**`, `**/test/**`, `**/tests/**`, `**/__fixtures__/**` |
+| `:ignoreModulesAndTests` | `44.253.3` and later | The same 8, plus `**/.mise/locks/**` and `**/.config/mise/locks/**` |
+| `config:base` | `35.0.0` to `35.x` | Extends `:ignoreModulesAndTests`. Only that part is emulated, with a warning. |
+| `config:recommended` | `36.0.0` and later | Extends `:ignoreModulesAndTests`. Only that part is emulated, with a warning. |
+
+- `config:base` was renamed to `config:recommended` in `36.0.0`. From that version, `config:base` is treated as `config:recommended`, with a warning.
+- `config:recommended` does not exist before `36.0.0`, so it is skipped with a warning in `35.x`.
+- Any other preset, including remote presets such as `github>org/repo` and parameterised presets such as `:label(x)`, is skipped with a warning.
+
+The Renovate versions in this table are the ones where the emulated behaviour changes. The behaviour was checked up to `45.35.2`. Versions older than `35.0.0` are rejected, and newer versions produce a warning.
+
+#### Known differences of resolved config
+
+- An unknown or remote preset produces a warning and is skipped. Renovate would fetch it or fail.
+- `config:recommended` and `config:base` are only partly emulated. Only `:ignoreModulesAndTests` is applied.
+- Regexes use Python's `re` module, not RE2 or JavaScript regexes.
+- Globs do not expand braces such as `{a,b}`.
+- A rule that uses an unsupported `match*` or `exclude*` option is skipped, so it has no effect.
+- The config file search order does not depend on the Renovate version yet.
+- Only `config:base` is aliased to `config:recommended`.
+- `:ignoreModulesAndTests` has a nuget override in Renovate, which is not emulated. It was added in `39.0.0` and leaves out `**/__tests__/**`, `**/test/**` and `**/tests/**`, so Renovate still scans nuget files in test directories. The emulator applies the full list to every manager.
+- Renovate rejects a packageRule that has matchers but no action such as `enabled` or `groupName`. The emulator does not reject it.
+- The global-only list (113 options at Renovate 45.35.2) is not version-dependent. Only top-level keys are checked, so Renovate's `isFalseGlobal` and inherit-config rules are not modelled.
 
 ### fork-mode
 
